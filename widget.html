@@ -1,0 +1,99 @@
+<!-- LM Studio card for a PhoneBox "Custom HTML" widget.
+     Reads the value the collector pushes under the key "lmstudio" (change KEY if you changed push_key). -->
+<style>
+  :root { --ok:#3ddc84; --warn:#ffb84d; --err:#ff5c5c; --dim:#8a96a3; --line:rgba(255,255,255,.08); }
+  body { padding: 10px 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+  .head { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); animation: pulse 1s infinite alternate; } .dot.err { background: var(--err); }
+  @keyframes pulse { to { opacity: .35; } }
+  .title { font-weight: 600; letter-spacing: .02em; }
+  .host { color: var(--dim); margin-left: auto; font-size: 11px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: 6px; }
+  .stat { background: rgba(255,255,255,.04); border-radius: 10px; padding: 6px 8px; }
+  .stat b { display: block; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .stat span { color: var(--dim); font-size: 11px; }
+  .models { display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
+  .m { display: flex; align-items: baseline; gap: 6px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 0; }
+  .m .n { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .m .d { color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .m .s { margin-left: auto; font-size: 11px; white-space: nowrap; }
+  .s.idle { color: var(--ok); } .s.busy { color: var(--warn); }
+  .last { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .empty { color: var(--dim); }
+</style>
+<div class="head"><div class="dot" id="dot"></div><div class="title">LM Studio</div><div class="host" id="host"></div></div>
+<div class="stats">
+  <div class="stat"><b id="tok">–</b><span>tokens hoy</span></div>
+  <div class="stat"><b id="req">–</b><span>respuestas hoy</span></div>
+  <div class="stat"><b id="tps">–</b><span>tok/s última</span></div>
+  <div class="stat"><b id="act">–</b><span>activas · cola</span></div>
+</div>
+<div class="models" id="models"><div class="empty">Esperando datos del recolector…</div></div>
+<div class="last" id="last"></div>
+<script>
+  var KEY = 'lmstudio';
+  var $ = function (id) { return document.getElementById(id); };
+  function fmt(n) {
+    if (n == null) return '–';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e4) return Math.round(n / 1e3) + 'k';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
+    return String(n);
+  }
+  function gb(b) { return b ? (b / 1073741824).toFixed(1) + ' GB' : ''; }
+  function ctx(n) { return n ? (n >= 1024 ? Math.round(n / 1024) + 'k' : n) + ' ctx' : ''; }
+  function ago(ms) {
+    var s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 60) return 'hace ' + s + ' s';
+    if (s < 3600) return 'hace ' + Math.round(s / 60) + ' min';
+    return 'hace ' + Math.round(s / 3600) + ' h';
+  }
+  var STATUS = { idle: 'en espera', generating: 'generando', processingprompt: 'leyendo prompt', loading: 'cargando' };
+  var current = null;
+  function render() {
+    var d = current;
+    if (!d) return;
+    var up = d.server_up, busy = d.active > 0;
+    $('dot').className = 'dot ' + (up === false && !d.loaded.length ? 'err' : busy ? 'warn' : 'ok');
+    $('host').textContent = d.host || '';
+    $('tok').textContent = fmt(d.today.total_tokens);
+    $('req').textContent = fmt(d.today.requests);
+    $('tps').textContent = d.last && d.last.tokens_per_second ? Math.round(d.last.tokens_per_second) : '–';
+    $('act').textContent = d.active + ' · ' + d.queued;
+    var box = $('models');
+    box.textContent = '';
+    if (!d.loaded.length) {
+      var e = document.createElement('div');
+      e.className = 'empty';
+      e.textContent = up === false ? 'Servidor apagado' : 'Ningún modelo cargado';
+      box.appendChild(e);
+    }
+    d.loaded.forEach(function (m) {
+      var row = document.createElement('div'); row.className = 'm';
+      var n = document.createElement('span'); n.className = 'n'; n.textContent = m.id;
+      var x = document.createElement('span'); x.className = 'd';
+      x.textContent = [m.params, m.quant, ctx(m.context), gb(m.size_bytes)].filter(Boolean).join(' · ');
+      var s = document.createElement('span');
+      var st = String(m.status || 'idle').toLowerCase();
+      s.className = 's ' + (st === 'idle' ? 'idle' : 'busy');
+      s.textContent = (STATUS[st] || st) + (m.queued ? ' · ' + m.queued + ' en cola' : '');
+      row.appendChild(n); row.appendChild(x); row.appendChild(s); box.appendChild(row);
+    });
+    var l = d.last;
+    $('last').textContent = l
+      ? 'Última: ' + l.model + ' · ' + l.prompt_tokens + '→' + l.predicted_tokens + ' tok · ' + (l.ttft_seconds || 0).toFixed(2) + ' s TTFT · ' + ago(l.at)
+      : '';
+  }
+  phonebox.on('push', function (items) {
+    var it = items && Object.prototype.hasOwnProperty.call(items, KEY) ? items[KEY] : null;
+    current = it && it.data && it.data.lmstudio ? it.data.lmstudio : null;
+    if (!current) {
+      $('dot').className = 'dot err';
+      $('models').innerHTML = '<div class="empty">Sin datos: ¿el recolector está corriendo en el Mac?</div>';
+      return;
+    }
+    render();
+  });
+  setInterval(render, 15000); // keeps "hace N s" fresh
+</script>

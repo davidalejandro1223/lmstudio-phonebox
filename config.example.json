@@ -1,0 +1,13 @@
+{
+  "phonebox_url": "https://192.168.1.10:8766",
+  "webhook_key": "PASTE-THE-WEBHOOK-KEY-HERE",
+  "cert_sha256": "output of: python3 lmstudio_phonebox.py --fingerprint https://192.168.1.10:8766",
+  "push_key": "lmstudio",
+  "lms_path": "~/.lmstudio/bin/lms",
+  "lmstudio_url": "http://127.0.0.1:1234",
+  "lmstudio_api_token": "",
+  "poll_seconds": 5,
+  "heartbeat_seconds": 30,
+  "notify_model_changes": true,
+  "host_label": ""
+}
