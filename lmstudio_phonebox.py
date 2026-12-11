@@ -10,7 +10,7 @@ Nothing has to change in the apps that use LM Studio: every prediction LM Studio
 is counted, whoever asked for it. Prompts and responses are never kept or sent: only
 token counts, timings and model names leave this machine.
 
-Standard library only (Python 3.9+).
+Standard library only (Python 3.9+). Works on macOS, Linux and Windows.
 """
 
 import argparse
@@ -19,7 +19,9 @@ import hashlib
 import http.client
 import json
 import logging
+import logging.handlers
 import os
+import shutil
 import signal
 import socket
 import ssl
@@ -31,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 log = logging.getLogger("lmstudio-phonebox")
 
 DEFAULTS = {
@@ -39,7 +41,7 @@ DEFAULTS = {
     "webhook_key": "",                            # Settings > General > Wi-Fi & Tailscale > webhook key
     "cert_sha256": "",                            # PhoneBox certificate fingerprint (see --fingerprint)
     "push_key": "lmstudio",                       # key of the pushed value on the panel
-    "lms_path": "~/.lmstudio/bin/lms",
+    "lms_path": "",                               # empty: ~/.lmstudio/bin/lms(.exe), then lms on PATH
     "lmstudio_url": "http://127.0.0.1:1234",      # only used to tell whether the server answers
     "lmstudio_api_token": "",                     # if "Require authentication" is on in LM Studio
     "poll_seconds": 5,                            # how often loaded models are read
@@ -66,12 +68,33 @@ def load_config(path):
         env = os.environ.get("LMSP_" + k.upper())
         if env is not None:
             cfg[k] = type(DEFAULTS[k])(env) if not isinstance(DEFAULTS[k], bool) else env.lower() in ("1", "true", "yes")
-    for k in ("lms_path", "state_file"):
-        cfg[k] = os.path.expanduser(cfg[k])
+    cfg["state_file"] = os.path.expanduser(cfg["state_file"])
+    cfg["lms_path"] = find_lms(cfg["lms_path"])
     cfg["cert_sha256"] = clean_fp(cfg.get("cert_sha256", ""))
     cfg["phonebox_url"] = cfg["phonebox_url"].rstrip("/")
     cfg["host_label"] = cfg.get("host_label") or socket.gethostname().split(".")[0]
     return cfg
+
+
+IS_WINDOWS = os.name == "nt"
+# lms is a console program: on Windows, keep it from opening a window when we run without one (pythonw, a task)
+NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if IS_WINDOWS else {}
+# lms prints UTF-8; Windows would otherwise decode it with the ANSI code page
+TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
+
+
+def find_lms(configured):
+    """The lms CLI: the configured path, else LM Studio's default place, else lms on PATH."""
+    if configured:
+        p = os.path.expanduser(configured)
+        if not os.path.exists(p) and IS_WINDOWS and os.path.exists(p + ".exe"):
+            p += ".exe"
+        return p
+    base = os.path.join(os.path.expanduser("~"), ".lmstudio", "bin", "lms")
+    for p in (base + ".exe", base) if IS_WINDOWS else (base,):
+        if os.path.exists(p):
+            return p
+    return shutil.which("lms") or base
 
 
 def clean_fp(fp):
@@ -193,7 +216,7 @@ class Collector:
 
     # --- lms helpers
     def _lms(self, *args, timeout=15):
-        return subprocess.run([self.cfg["lms_path"], *args], capture_output=True, text=True, timeout=timeout)
+        return subprocess.run([self.cfg["lms_path"], *args], capture_output=True, timeout=timeout, **TEXT, **NO_WINDOW)
 
     # --- thread: prediction stats from LM Studio's log stream
     def stream_loop(self):
@@ -202,7 +225,7 @@ class Collector:
             cmd = [self.cfg["lms_path"], "log", "stream", "--source", "model",
                    "--filter", "output", "--stats", "--json"]
             try:
-                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1, **TEXT, **NO_WINDOW)
             except OSError as e:
                 log.error("cannot start %s: %s", cmd[0], e)
                 self.stop.wait(30)
@@ -457,11 +480,17 @@ def main():
     ap.add_argument("--fingerprint", metavar="URL", help="print the SHA-256 certificate fingerprint of a PhoneBox URL and exit")
     ap.add_argument("--once", action="store_true", help="read once, push once, print the payload and exit")
     ap.add_argument("--dry-run", action="store_true", help="with --once: print the payload without pushing")
+    ap.add_argument("--log-file", help="also write the log to this file (rotated at 1 MB); for runs without a console")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--version", action="version", version=VERSION)
     a = ap.parse_args()
+    handlers = [logging.StreamHandler()] if sys.stderr else []  # pythonw on Windows has no stderr
+    if a.log_file:
+        path = os.path.expanduser(a.log_file)
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        handlers.append(logging.handlers.RotatingFileHandler(path, maxBytes=1_000_000, backupCount=2, encoding="utf-8"))
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s")
+                        format="%(asctime)s %(levelname)s %(message)s", handlers=handlers or [logging.NullHandler()])
 
     if a.fingerprint:
         print(fetch_fingerprint(a.fingerprint))
